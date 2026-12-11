@@ -1,4 +1,4 @@
-﻿Sample.ID,Species,Treatment,Level,Squares.1mm2.counted,larvae.per.tube,volume.of.water.ml,rep1,rep2,rep3,rep4,mean.cells,cells.mm2,cells.ml,total.cells,cells.larvae
+﻿sample.ID,species,treatment,level,squares.1mm2.counted,larvae.per.tube,volume.of.water.ml,rep1,rep2,rep3,rep4,mean.cells,cells.mm2,cells.ml,total.cells,cells.larvae
 CO_8,Mcap_larvae,control,control,2,50,0.2,148,144,140,152,146,73,730000,146000,2920
 CO_7,Mcap_larvae,control,control,2,50,0.2,155,136,140,127,139.5,69.75,697500,139500,2790
 CO_5,Mcap_larvae,control,control,2,50,0.2,104,129,144,158,133.75,66.875,668750,133750,2675

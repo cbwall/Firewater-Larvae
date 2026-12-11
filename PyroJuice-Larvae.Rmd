@@ -1,0 +1,461 @@
+---
+title: "Pyro larvae"
+author: "CB Wall"
+output:
+  html_document:
+    code_folding: hide
+    toc: yes
+    toc_depth: 4
+    toc_float: yes
+  pdf_document:
+    toc: yes
+    toc_depth: '4'
+editor_options: 
+  chunk_output_Type: console
+---
+
+```{r setup chunk, setup, include = FALSE, cache=FALSE}
+
+if (!require('knitr')) install.packages('knitr'); library('knitr')
+knitr::opts_chunk$set(warning=FALSE, message=FALSE, fig.align='center', collapse=TRUE)
+
+
+# load packages
+if (!require("pacman")) install.packages("pacman") # for rapid install if not in library
+
+pacman::p_load("here", "tidyverse", "ggplot2", "ggh4x", "cowplot")
+```
+
+### Chlorophyll analysis
+Process the chlorophyll files and generate a summary from the raw data
+```{r}
+######## Process raw platereader files and generate Chla concentrations
+
+## create a folder for your day of sampling (folder name below) and put your plate.csv files in there. All your data will be exported to that folder
+
+# load packages and use pacman to load all the packages you are missing!
+if (!require("pacman")) install.packages("pacman") # for rapid install if not in library
+pacman::p_load("here", "tidyverse", "ggplot2", "ggh4x", "cowplot")
+
+## File names -------------------
+foldername<-'ChlaSpec' # folder of the day
+filename<-'chla_pyrolarv.csv' # data
+sampleID<-'chla.map_pyrolarv.csv' # template of sample IDs
+metadata_file<-"firewater larvae_metadata.csv" # file with slurry vols and SA
+
+## What is the path length?
+PL<-0.484 # pathlength NEW glass plate Silbiger lab plate with 200ul 
+
+# DONT CHANGE ANYTHING BELOW HERE ----------------------------------
+
+# Read in the Sample IDs
+sampleIDNames<-read_csv(here('data',foldername,sampleID))
+
+# Extract the letter and numbers from well, using sub, then use sprintf to format the output with leading zeros for numbers
+letters <- sub("([A-Z]+)([0-9]+)", "\\1", sampleIDNames$well)
+numbers <- as.numeric(sub("([A-Z]+)([0-9]+)", "\\2", sampleIDNames$well))
+sampleIDNames$well <- sprintf("%s%02d", letters, numbers)
+
+# Result: "A01" "A02" "A10" "A11"
+sampleIDNames<-sampleIDNames %>% na.omit %>%
+  select(well, sample.ID) # pull out the location and the IDs
+
+# read in metadata
+metadata<-read_csv(here("data", metadata_file))
+
+### format the 96 well plate data ################
+#read in the rows w/o the dye
+ChlPlate<-read.csv(here('data',foldername,filename), row.names = c("A","B","C","D","E","F","G","H"),nrows = 8, fileEncoding="latin1", skip = 17)
+ChlPlate<-ChlPlate[, -c(1:2)]
+# make the rownames a column
+ChlPlate$Rows<-rownames(ChlPlate)
+
+## Pull out each of the wavelengths to make own column
+#630 wavelength
+Abs_630<-ChlPlate %>%
+  select(Rows,X1:X12)%>%
+  pivot_longer(cols = X1:X12, values_to =  "Abs_630", names_to = "column")
+
+#663 wavelength
+Abs_663<-ChlPlate %>%
+  select(Rows,X1.1:X12.1)%>% # pull out the 663 columns
+  pivot_longer(cols = X1.1:X12.1, values_to =  "Abs_663", names_to = "column") %>%
+  separate(col = column, extra = "drop", into = 'column') # remove the .1
+
+#750 wavelength
+Abs_750<-ChlPlate %>%
+  select(Rows,X1.2:X12.2)%>% # pull out the 750 columns
+  pivot_longer(cols = X1.2:X12.2, values_to =  "Abs_750", names_to = "column") %>%
+  separate(col = column, extra = "drop", into = 'column') # remove the .2
+
+
+## bring everything to one dataframe (reduce allows me to use the left_join function multiple times at once)
+AllData<-Reduce(function(...) left_join(...), list(Abs_630,Abs_663,Abs_750))
+
+# remove the X in the column name and add a 0 in front of single digits to keep the well name similar to how the instrument exports
+AllData<-AllData %>%
+  mutate(column = as.numeric(str_remove(AllData$column, pattern = "X")), # remove the X
+         column = ifelse(column<10, gsub("(\\d)+", "0\\1", column),column), # only add a 0 in front of 1-9
+         well = paste0(Rows,column)) # paste with row name
+
+AllData.df <- AllData %>%
+  left_join(sampleIDNames, by = "well") %>% # merge with sampleIDnames
+  filter(!sample.ID %in% "EMPTY") %>% # remove empty wells
+  na.omit %>% #omit.NAs
+  dplyr::mutate(is_blank = str_detect(tolower(coalesce(sample.ID, "acetone.blank")), "blank"),
+                sample.type = ifelse(str_detect(sample.ID, "blank"), "blank", "samples"))
+
+### blank correct
+blank_vals <- AllData.df %>%
+  filter(is_blank) %>%
+  summarise(
+    blank_630 = mean(Abs_630, na.rm = TRUE),
+    blank_663 = mean(Abs_663, na.rm = TRUE)
+  )
+
+AllData.cor <- AllData.df %>%
+  mutate(
+    Abs_630_corr = Abs_630 - blank_vals$blank_630,
+    Abs_663_corr = Abs_663 - blank_vals$blank_663)
+
+#AllData.cor.out<- AllData.cor %>% 
+# filter(!sample.ID %in% c("BH_1")) # very high and noisy chla measurements for sample BH_1 and IH_1, (wells, "A01", "C01") could be addressed
+```
+
+Generate chla and c2 concentrations and summary
+```{r}
+############### Run chla analysis ################ 
+# chl from Jeffry and Humphreys
+# show per well values (technical replicates)
+# we will not use 750nm in the calculations here since the chla is low and the 750nm is very similar to values of the blanks
+
+AllData.stat.summary<-AllData.cor %>%
+  mutate(chla = 11.43*((Abs_663_corr) / PL) - 0.64*((Abs_630_corr)/PL),
+         chlc = 27.09*((Abs_630_corr) / PL) - 3.63*((Abs_663_corr)/PL),
+         totalchl = ifelse(chlc >=0, chla+chlc, chla), # if chlc2 is too low, then cut it
+         chla.c2.rat = chla/chlc) %>%
+  group_by(sample.ID) %>%
+  left_join(metadata, by="sample.ID")%>%
+  filter(!is_blank) 
+  
+write.csv(AllData.stat.summary, "output/chl.calc_summary.csv")
+
+# calculate for the normalized data
+# show as grouped by sample.ID (mean of technical replicates)
+AllData.normalized <- AllData.stat.summary %>%
+  group_by(sample.ID) %>%
+  summarise(mean.chla.c2.rat = mean(chla.c2.rat),
+            mean.totalchl.ug.ml = mean(totalchl), 
+            sd = sd(totalchl), 
+            CV=(sd(totalchl)/mean(totalchl)*100)) %>%
+left_join(metadata) %>%
+  mutate(number.of.larvae = 50,
+         extract.vol.mL = 0.5) %>%
+  mutate(totalchl.ug.larv = (mean.totalchl.ug.ml*extract.vol.mL/number.of.larvae))
+
+write.csv(AllData.normalized, "output/chl.norm.csv")
+```
+
+Make chla+c2 plots
+```{r}
+###### fix structure
+make.fac <- c("sample.ID", "Treatment", "Level", "Rep")
+AllData.normalized[make.fac] <- lapply(AllData.normalized[make.fac], factor)
+str(AllData.normalized)
+
+AllData.normalized$Treatment<- factor(AllData.normalized$Treatment, levels=c("control", "burned", "inorganic"))
+AllData.normalized$Level<- factor(AllData.normalized$Level, levels=c("control", "low", "medium", "high"))
+
+####### plot total chl
+tot.chl.plot<- ggplot(AllData.normalized, aes(interaction(Treatment, Level, sep = "\n "), totalchl.ug.larv, fill=Treatment))+
+  geom_jitter(width=0.1, aes(color=Treatment), alpha=0.7)+
+  geom_boxplot(outlier.shape = NA, alpha=0.6)+
+  scale_fill_manual(values=c("dodgerblue", "coral", "goldenrod")) +
+  scale_color_manual(values=c("dodgerblue", "coral", "goldenrod")) +
+  ylab(expression(paste("total chl a+c2 (\u00B5g larvae"^{-1},")")))+
+  xlab("Treatment State")+ theme_bw() + guides(color="none")
+
+####### chla/c2 ratio
+chl.rat.plot<- ggplot(AllData.normalized, aes(interaction(Treatment, Level, sep = "\n "), mean.chla.c2.rat, fill=Treatment))+
+  geom_jitter(width=0.1, aes(color=Treatment), alpha=0.7)+
+  geom_boxplot(outlier.shape = NA, alpha=0.6)+
+  scale_fill_manual(values=c("dodgerblue", "coral", "goldenrod")) +
+  scale_color_manual(values=c("dodgerblue", "coral", "goldenrod")) +
+  ylab(expression(paste("chl ratio (a:c2)")))+
+  xlab("Treatment State")+ theme_bw() + guides(color="none")
+
+### export
+plot_grid(tot.chl.plot, chl.rat.plot)
+dev.print(pdf, "figures/pyrolarv_chl.pdf", width = 8, height = 4)
+dev.off()
+
+```
+
+
+### Symbiont densities
+Read in data, merge with metadata,  and make summary
+```{r}
+### symbiont fire-water larvae
+
+symbs<-read.csv("data/cell counts.csv")
+metad<-read.csv("data/firewater larvae_metadata.csv")
+
+# merge dataframes
+symb.df<- symbs %>%
+  group_by(sample.ID) %>%
+  left_join(metadata, by="sample.ID")
+
+###### set structure
+symb.df <- symb.df %>% 
+  rename_with(~ str_remove(.x, "\\.x$"))
+
+make.fac <- c("sample.ID", "Treatment", "Level", "Rep")
+symb.df[make.fac] <- lapply(symb.df[make.fac], factor)
+symb.df$Treatment<- factor(symb.df$Treatment, levels=c("control", "burned", "inorganic"))
+symb.df$Level<- factor(symb.df$Level, levels=c("control", "low", "medium", "high"))
+```
+
+Plot symbiont densities
+```{r}
+# plot data
+symb.dens.plot<- ggplot(symb.df, aes(interaction(Treatment, Level, sep = "\n "), cells.larvae, fill=Treatment))+
+  geom_jitter(width=0.1, aes(color=Treatment), alpha=0.7)+
+  geom_boxplot(outlier.shape = NA, alpha=0.6)+
+  scale_fill_manual(values=c("dodgerblue", "coral", "goldenrod")) +
+  scale_color_manual(values=c("dodgerblue", "coral", "goldenrod")) +
+  ylab(expression(paste("symbiont density(cells larva"^{-1},")")))+
+  scale_y_continuous(limits= c(1000, 5000))+
+  xlab("Treatment State")+ theme_bw() + guides(color="none")
+
+symb.dens.plot
+dev.print(pdf, "figures/pyrolarv_symb.pdf", width = 7, height = 5)
+dev.off()
+
+```
+
+### Protein
+```{r}
+############################### 
+### The script is formatted to extract data and perform standard curve for multiple plates all from a single spec read-out .csv
+### It uses R projects for directories: you should have a folder names "ProtSpec" in your project folder for data and output
+
+####### read in the spec data
+plates<-read.csv("data/ProtSpec/plate 1_2_samples_stds_prot.csv", skip=17)
+plates<-plates[, -c(1:2, 15:21)]
+plates[]<-lapply(plates, as.numeric)
+colnames(plates)<- c("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12")
+
+# plate 1: make sure plate order is correct on input sheet
+plate1<-plates[(1:8),]
+row.names(plate1) = c("A","B","C","D","E","F","G","H")
+plate1$rows<-as.character(row.names(plate1))
+
+# plate 2
+plate2<-plates[(13:20),] # 4 extra trash rows here and some at end too
+row.names(plate2) = c("A","B","C","D","E","F","G","H")
+plate2$rows<-as.character(row.names(plate2))
+
+### read in sampleIDs, in long form. Should have "sample.ID" (standards or sample names), "run" number, alphanumeric well
+sampleIDs<-read.csv("data/ProtSpec/prot_map_pyroLar.csv") #metadata for spec
+sampleIDs<- sampleIDs %>%
+  dplyr::mutate(sample.type = ifelse(str_detect(sample.ID, "Stand"), "std", "samples")) %>% 
+  select(sample.ID, sample.type, run, well)
+
+# separate runs
+sampleIDs.pt1<- sampleIDs[(sampleIDs$run=="1"),]
+sampleIDs.pt2<-sampleIDs[(sampleIDs$run=="2"),]
+
+# make into long format data
+protPlate1 <- plate1 %>%
+  dplyr::select(rows,1:12) %>%
+  pivot_longer(cols = -rows, values_to = "abs", names_to = "columns") %>%
+  mutate(columns = str_pad(as.character(columns), width = 1), # if want a leading 0 then: width = 2, pad = "0"
+                          plate="plate1", 
+                          well = paste0(rows, columns)) %>%  #make "wells" with paste of row and column
+  select(plate, well, abs)
+
+protPlate2 <- plate2 %>%
+  dplyr::select(rows,1:12) %>%
+  pivot_longer(cols = -rows, values_to = "abs", names_to = "columns") %>%
+  mutate(column = str_pad(as.character(columns), width = 1), # only add a 0 in front of 1-9
+                          plate="plate2", 
+                          well = paste0(rows, columns)) %>%  #make "wells" with paste of row and column
+ select(plate, well, abs)
+
+#####################################
+## combine with sampleID
+#####################################
+protPlate1.IDs<-merge.data.frame(protPlate1, sampleIDs.pt1, by="well", all=TRUE)
+protPlate2.IDs<-merge.data.frame(protPlate2, sampleIDs.pt2, by="well", all=TRUE)
+
+AllData<-rbind(protPlate1.IDs, protPlate2.IDs) #combine
+AllData<-na.omit(AllData) # remove NAs
+
+# rearrane
+AllData<- AllData %>% dplyr::select(sample.ID, sample.type, run, plate, well, abs)
+
+#####################################
+# now you have 2 cleaned plate outputs
+#####################################
+
+
+#####################################
+# standard curve: we will fit via linear regression and polynomial
+#####################################
+standards <- tribble(
+  ~std, ~BSA_ug.mL,
+  "StandardA",        2000, 
+  "StandardB",        1500,
+  "StandardC",        1000,
+  "StandardD",         750,
+  "StandardE",         500,
+  "StandardF",         250,
+  "StandardG",         125,
+  "StandardH",          25,
+  "StandardI",           0
+)
+AllData<- AllData %>% filter(!sample.ID %in% "StandardE.double") # remove this error (was pipet 2x)
+
+# standard for plate1
+std_curve_p1 <- AllData %>%
+  filter(run == "1", sample.type == "std") %>%
+  select(run, well, sample.ID, abs) %>%
+  rename(std = sample.ID) %>%
+  group_by(std) %>%
+  summarise(mean_abs = mean(abs)) %>%  # calculate mean of standard triplicates
+  #mutate(mean_abs_cor = mean_abs - mean_abs[std == "StandardI"]) %>%   # subtract blank absorbance value from all
+  left_join(standards)
+
+# standard for plate2
+std_curve_p2 <- AllData %>%
+  filter(run == "2", sample.type == "std") %>%
+  select(run, well, sample.ID, abs) %>%
+  rename(std = sample.ID) %>%
+  group_by(std) %>%
+  summarise(mean_abs = mean(abs)) %>%  # calculate mean of standard triplicates
+  #mutate(mean_abs_cor = mean_abs - mean_abs[std == "StandardI"]) %>%   # subtract blank absorbance value from all
+  left_join(standards)
+
+std.pooled<-rbind(std_curve_p1, std_curve_p2)
+
+#####################################
+# Fit model for standard curve and plot it
+#####################################
+
+######### try with linear fits ######### 
+mod.lin <- lm(BSA_ug.mL ~ mean_abs, data = std.pooled)
+summary(mod.lin)
+fitted.lin <- mod.lin %>% broom::augment() #add columns to the original dataset such as predictions, residuals and cluster assignments
+
+# extract slope and intercept of linear model
+intercept.lin<-mod.lin$coefficients[1]
+slope.lin<-mod.lin$coefficients[2]
+
+std_linear_plot <- std.pooled %>%
+  ggplot(aes(x = mean_abs, y = BSA_ug.mL)) +
+  geom_point(color = "red", size = 3) +
+  geom_line(data = fitted.p1, aes(x = mean_abs, y = .fitted)) +
+  labs(title = "Standard curve plate-pooled")
+
+
+################## ################## ################## 
+######### try with 3rd order polynomial fits, advised since daga isn't wholly linear 
+################## ################## ################## 
+######### plate pooled
+std_poly<-ggplot(data = std.pooled, aes(x = mean_abs, y = BSA_ug.mL)) +
+  stat_poly_line(formula = y ~ poly(x, 3, raw = TRUE)) +
+  stat_poly_eq(formula = y ~ poly(x, 3, raw = TRUE), use_label("eq", "R2")) +
+  geom_point(color = "red", size = 3)
+
+# Build the plot and extract the equation
+std_poly_build <- ggplot_build(std_poly)
+equation_label <- std_poly_build$data[[2]]$label
+print(equation_label) # R2=0.98
+
+# write or the equations, solve for y = protein (x = mean corrected absorbance)
+# "x" will be your blank corrected absorbance
+y.poly<- prot ~ -89.6 + 1120*(x) - 246*(x)^2 + 37.2*(x)^3 # 3rd order polynomial for pooled standards
+
+#####################################
+#### summarize data for samples
+#####################################
+#just have samples, average across replicates
+AllData.samples<-AllData %>% 
+  dplyr::select(run, sample.type, sample.ID, abs) %>%
+  filter(grepl("samples", sample.type)) %>%  # only sample names
+  group_by(run, sample.ID) %>% # group by sample IDs
+  summarise(mean_abs = mean(abs)) %>% # get means by sample
+  mutate(prot.ug.mL =  (-89.6 + 1120*(mean_abs) - 246*(mean_abs)^2 + 37.2*(mean_abs)^3))
+  
+# visually check that all points fall within the standard curve
+
+#####  linear fit
+std.data.linear = std_linear_plot + 
+  geom_point(data = AllData.samples, pch = "X", cex = 5, alpha = 0.3,
+             aes(x = mean_abs, y = (slope.lin*mean_abs - intercept.lin))) + #from linear fit
+  labs(title = "Samples projected on standard curve")
+
+std.data.poly = std_poly + 
+  geom_point(data = AllData.samples,
+             aes(x = mean_abs, y = prot.ug.mL), pch = "X", cex = 5, alpha = 0.3) +
+    labs(title = "Samples projected on std polynomial")
+
+plot_grid(std.data.linear, std.data.poly)
+dev.print(pdf, "data/ProtSpec/Std.plots.pdf", width=9, height=5)
+dev.off()
+
+##### final dataframe, and normalize
+prot<-AllData.samples
+
+numb.larv = 50
+vol.ml = 0.2
+
+prot<- prot %>%
+  mutate(prot.ug.larv = (prot.ug.mL*vol.ml)/numb.larv)
+
+### Export the data
+write_csv(prot, "output/prot_summary.csv") # print the summary data
+
+################ ################ ################ 
+################ PAU!
+################ ################ ################ 
+
+```
+
+plot protein
+```{r}
+## merge with metadata
+metad<-read.csv("data/firewater larvae_metadata.csv")
+
+# merge dataframes
+prot.df<- prot %>%
+  group_by(sample.ID) %>%
+  left_join(metadata, by="sample.ID")
+
+###### set structure
+prot.df <- prot.df %>% 
+  rename_with(~ str_remove(.x, "\\.x$"))
+
+make.fac <- c("sample.ID", "Treatment", "Level", "Rep")
+prot.df[make.fac] <- lapply(prot.df[make.fac], factor)
+prot.df$Treatment<- factor(prot.df$Treatment, levels=c("control", "burned", "inorganic"))
+prot.df$Level<- factor(prot.df$Level, levels=c("control", "low", "medium", "high"))
+
+########## protein plot
+
+# plot data
+prot.plot<- ggplot(prot.df, aes(interaction(Treatment, Level, sep = "\n "), prot.ug.larv, fill=Treatment))+
+  geom_jitter(width=0.1, aes(color=Treatment), alpha=0.7)+
+  geom_boxplot(outlier.shape = NA, alpha=0.6)+
+  scale_fill_manual(values=c("dodgerblue", "coral", "goldenrod")) +
+  scale_color_manual(values=c("dodgerblue", "coral", "goldenrod")) +
+  ylab(expression(paste("soluble protein (ug larva"^{-1},")")))+
+  scale_y_continuous(limits= c(0, 6))+
+  xlab("Treatment State")+ theme_bw() + guides(color="none")
+
+prot.plot
+dev.print(pdf, "figures/pyrolarv_prot.pdf", width = 7, height = 5)
+dev.off()
+
+```
+

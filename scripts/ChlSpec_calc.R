@@ -11,7 +11,7 @@
 
 # load packages and use pacman to load all the packages you are missing!
 if (!require("pacman")) install.packages("pacman") # for rapid install if not in library
-pacman::p_load("here", "tidyverse", "ggplot2", "ggh4x")
+pacman::p_load("here", "tidyverse", "ggplot2", "ggh4x", "cowplot")
 
 
 ## File names -------------------
@@ -22,7 +22,6 @@ metadata_file<-"firewater larvae_metadata.csv" # file with slurry vols and SA
 
 ## What is the path length?
 PL<-0.484 # pathlength NEW glass plate Silbiger lab plate with 200ul 
-
 
 # DONT CHANGE ANYTHING BELOW HERE ----------------------------------
 
@@ -88,29 +87,28 @@ blank_vals <- AllData.df %>%
   filter(is_blank) %>%
   summarise(
     blank_630 = mean(Abs_630, na.rm = TRUE),
-    blank_663 = mean(Abs_663, na.rm = TRUE),
-    blank_750 = mean(Abs_750, na.rm = TRUE)
+    blank_663 = mean(Abs_663, na.rm = TRUE)
   )
 
 AllData.cor <- AllData.df %>%
   mutate(
     Abs_630_corr = Abs_630 - blank_vals$blank_630,
-    Abs_663_corr = Abs_663 - blank_vals$blank_663,
-    Abs_750_corr = Abs_750 - blank_vals$blank_750
-  )
+    Abs_663_corr = Abs_663 - blank_vals$blank_663)
 
-AllData.cor.out<- AllData.cor %>% 
-  filter(!well %in% c("A01", "C01")) # very high and noisy chla measurements for sample BH_1 and IH_1
+#AllData.cor.out<- AllData.cor %>% 
+# filter(!Sample.ID %in% c("BH_1")) # very high and noisy chla measurements for sample BH_1 and IH_1, (wells, "A01", "C01") could be addressed
 
-### Run chla analysis ### 
+
+############### Run chla analysis ################ 
 # chl from Jeffry and Humphreys
 # show per well values (technical replicates)
-AllData.stat.summary<-AllData.cor.out %>%
-  mutate(chla = 11.43*((Abs_663_corr - Abs_750_corr) / PL) - 0.64*((Abs_630_corr - Abs_750_corr)/PL),
-         chlc = 27.09*((Abs_630 - Abs_750_corr) / PL) - 3.63*((Abs_663_corr - Abs_750_corr)/PL),
-         totalchl = chla+chlc,
-         chla.c2.rat = chla/chlc,
-         daterun = Sys.Date()) %>%
+# we will not use 750nm in the calculations here since the chla is low and the 750nm is very similar to values of the blanks
+
+AllData.stat.summary<-AllData.cor %>%
+  mutate(chla = 11.43*((Abs_663_corr) / PL) - 0.64*((Abs_630_corr)/PL),
+         chlc = 27.09*((Abs_630_corr) / PL) - 3.63*((Abs_663_corr)/PL),
+         totalchl = ifelse(chlc >=0, chla+chlc, chla), # if chlc2 is too low, then cut it
+         chla.c2.rat = chla/chlc) %>%
   group_by(Sample.ID) %>%
   left_join(metadata, by="Sample.ID")%>%
   filter(!is_blank) 
@@ -150,17 +148,16 @@ tot.chl.plot<- ggplot(AllData.normalized, aes(interaction(Treatment, Level, sep 
   ylab(expression(paste("total chl a+c2 (\u00B5g larvae"^{-1},")")))+
   xlab("Treatment State")+ theme_bw() + guides(color="none")
 
-tot.chl.plot
-dev.print(pdf, "figures/pyrolarv_chl.pdf", width = 7, height = 5)
-dev.off()
-
-
 ####### chla/c2 ratio
 chl.rat.plot<- ggplot(AllData.normalized, aes(interaction(Treatment, Level, sep = "\n "), mean.chla.c2.rat, fill=Treatment))+
   geom_jitter(width=0.1, aes(color=Treatment), alpha=0.7)+
   geom_boxplot(outlier.shape = NA, alpha=0.6)+
   scale_fill_manual(values=c("dodgerblue", "coral", "goldenrod")) +
   scale_color_manual(values=c("dodgerblue", "coral", "goldenrod")) +
-  ylab(expression(paste("total chl a+c2 (\u00B5g larvae"^{-1},")")))+
+  ylab(expression(paste("chl ratio (a:c2)")))+
   xlab("Treatment State")+ theme_bw() + guides(color="none")
 
+
+plot_grid(tot.chl.plot, chl.rat.plot)
+dev.print(pdf, "figures/pyrolarv_chl.pdf", width = 8, height = 4)
+dev.off()
