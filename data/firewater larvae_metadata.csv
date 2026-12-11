@@ -1,4 +1,4 @@
-Sample.ID,Species,Treatment,Level,Concentration,Rep,UniqueID
+sample.ID,Species,Treatment,Level,Concentration,Rep,UniqueID
 BH_1,"Montipora capitata, larvae",burned,high,high (0.4 g/L),1,MC_BH_1_T0
 BH_2,"Montipora capitata, larvae",burned,high,high (0.4 g/L),2,MC_BH_2_T0
 BH_3,"Montipora capitata, larvae",burned,high,high (0.4 g/L),3,MC_BH_3_T0
